@@ -29,10 +29,16 @@ CREATE TABLE IF NOT EXISTS domains (
     queried_at  REAL    NOT NULL,   -- epoch da última consulta ao Registro.br
     expires_at  REAL    NOT NULL,   -- epoch em que o cache deixa de valer
     first_seen  REAL    NOT NULL,
-    query_count INTEGER NOT NULL DEFAULT 1
+    query_count INTEGER NOT NULL DEFAULT 1,
+    expiration_date TEXT,           -- 'YYYY-MM-DD' (só status 2; NULL se isento ou não registrado)
+    nameservers     TEXT            -- 'ns1.x.br,ns2.x.br' (só status 2)
 );
 CREATE INDEX IF NOT EXISTS domains_expires ON domains(expires_at);
 """
+
+# colunas acrescentadas depois da primeira versão (migração de bancos antigos)
+EXTRA_COLUMNS = {"expiration_date": "TEXT", "nameservers": "TEXT"}
+INDEXES = "CREATE INDEX IF NOT EXISTS domains_expiration_date ON domains(expiration_date);"
 
 
 def _parse_date(value: str | None) -> float | None:
@@ -45,6 +51,11 @@ def _parse_date(value: str | None) -> float | None:
         except ValueError:
             continue
     return None
+
+
+def _iso_date(value: str | None) -> str | None:
+    ts = _parse_date(value)
+    return datetime.fromtimestamp(ts, BRT).date().isoformat() if ts else None
 
 
 def compute_expiry(
@@ -87,6 +98,11 @@ class DomainCache:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA busy_timeout=5000")
         self._db.executescript(SCHEMA)
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(domains)")}
+        for name, typ in EXTRA_COLUMNS.items():
+            if name not in cols:
+                self._db.execute(f"ALTER TABLE domains ADD COLUMN {name} {typ}")
+        self._db.executescript(INDEXES)
 
     def get(self, fqdn: str, now: float | None = None) -> dict | None:
         now = time.time() if now is None else now
@@ -108,15 +124,21 @@ class DomainCache:
         expires = compute_expiry(result, now, self.short_ttl, self.exempt_ttl, self.available_ttl)
         if expires is None:
             return None
+        registered = result.get("status") == 2
+        exp_date = _iso_date(result.get("expiration_date")) if registered else None
+        ns = ",".join(result.get("nameservers") or []) if registered else None
         with self._lock:
             self._db.execute(
-                """INSERT INTO domains (fqdn, status, result, queried_at, expires_at, first_seen)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO domains (fqdn, status, result, queried_at, expires_at, first_seen,
+                                        expiration_date, nameservers)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(fqdn) DO UPDATE SET
                      status = excluded.status, result = excluded.result,
                      queried_at = excluded.queried_at, expires_at = excluded.expires_at,
+                     expiration_date = excluded.expiration_date, nameservers = excluded.nameservers,
                      query_count = domains.query_count + 1""",
-                (fqdn, result["status"], json.dumps(result, ensure_ascii=False), now, expires, now),
+                (fqdn, result["status"], json.dumps(result, ensure_ascii=False), now, expires, now,
+                 exp_date, ns or None),
             )
         return expires
 

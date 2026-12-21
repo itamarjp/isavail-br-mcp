@@ -154,3 +154,31 @@ def test_cache_expiry_rules(tmp_path):
     assert c.put("e.com.br", {"status": 2, "expiration_date": "2025-01-01"}, now=now) == now + 300
     c.put("a.com.br", reg, now=now + 10)
     assert c._db.execute("SELECT query_count FROM domains WHERE fqdn='a.com.br'").fetchone()[0] == 2
+
+
+def test_cache_columns_and_migration(tmp_path):
+    import sqlite3
+
+    from isavail_mcp.cache import DomainCache
+
+    path = str(tmp_path / "old.sqlite")
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE domains (fqdn TEXT PRIMARY KEY, status INTEGER NOT NULL, result TEXT NOT NULL,"
+        " queried_at REAL NOT NULL, expires_at REAL NOT NULL, first_seen REAL NOT NULL,"
+        " query_count INTEGER NOT NULL DEFAULT 1);"
+    )
+    old.close()
+    c = DomainCache(path)  # migra o banco da versão anterior
+    c.put("a.com.br", {"status": 2, "expiration_date": "2099-03-15", "nameservers": ["ns1.a.br", "ns2.a.br"]})
+    c.put("registro.br", {"status": 2, "expiration_date": "isento de pagamento", "nameservers": ["a.dns.br"]})
+    c.put("livre.com.br", {"status": 0})
+    rows = dict(
+        (r[0], r[1:]) for r in c._db.execute("SELECT fqdn, expiration_date, nameservers FROM domains")
+    )
+    assert rows["a.com.br"] == ("2099-03-15", "ns1.a.br,ns2.a.br")
+    assert rows["registro.br"] == (None, "a.dns.br")
+    assert rows["livre.com.br"] == (None, None)
+    # domínio deixou de existir: colunas voltam a NULL
+    c.put("a.com.br", {"status": 0})
+    assert c._db.execute("SELECT expiration_date, nameservers FROM domains WHERE fqdn='a.com.br'").fetchone() == (None, None)

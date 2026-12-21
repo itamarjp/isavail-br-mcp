@@ -77,9 +77,15 @@ CREATE TABLE domains (
     queried_at  REAL    NOT NULL,   -- epoch da última consulta ao Registro.br
     expires_at  REAL    NOT NULL,   -- epoch em que o cache deixa de valer
     first_seen  REAL    NOT NULL,
-    query_count INTEGER NOT NULL DEFAULT 1
+    query_count INTEGER NOT NULL DEFAULT 1,
+    expiration_date TEXT,           -- 'YYYY-MM-DD' (status 2; NULL se isento ou não registrado)
+    nameservers     TEXT            -- 'ns1.x.br,ns2.x.br' (status 2)
 );
+CREATE INDEX domains_expires ON domains(expires_at);
+CREATE INDEX domains_expiration_date ON domains(expiration_date);
 ```
+
+Bancos criados por versões anteriores ganham as colunas novas automaticamente.
 
 | Resposta | Cache vale até |
 |---|---|
@@ -99,6 +105,14 @@ Consultar o histórico:
 ```bash
 sqlite3 /data/isavail-cache.sqlite \
   "SELECT fqdn, status, datetime(queried_at,'unixepoch','-3 hours'), query_count FROM domains ORDER BY queried_at DESC LIMIT 20"
+
+# domínios consultados que vencem nos próximos 30 dias
+sqlite3 /data/isavail-cache.sqlite \
+  "SELECT fqdn, expiration_date FROM domains WHERE expiration_date BETWEEN date('now') AND date('now','+30 days') ORDER BY expiration_date"
+
+# domínios que usam um nameserver
+sqlite3 /data/isavail-cache.sqlite \
+  "SELECT fqdn FROM domains WHERE ','||nameservers||',' LIKE '%,ns1.ispbrasil.com.br,%'"
 ```
 
 ## Usando no Claude
