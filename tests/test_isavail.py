@@ -142,7 +142,8 @@ def test_cache_expiry_rules(tmp_path):
     assert c.get("a.com.br", now=exp - 1)["cached"] is True
     assert c.get("a.com.br", now=exp) is None  # expira no dia da expiração do domínio
 
-    assert c.put("b.com.br", {"status": 0}, now=now) == now + 300
+    assert c.put("b.com.br", {"status": 0}, now=now) == now + 60 * 86400  # não existe: 60 dias
+    assert c.put("t.com.br", {"status": 1}, now=now) == now + 300  # disponível c/ tickets: curto
     assert c.put("c.com.br", {"status": 8, "message": "rate"}, now=now) is None
     assert c.get("c.com.br", now=now) is None
     ex = c.put("registro.br", {"status": 2, "expiration_date": "isento de pagamento"}, now=now)

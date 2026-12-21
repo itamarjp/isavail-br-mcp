@@ -4,6 +4,7 @@ A validade de cada entrada depende da resposta:
   * status 2 (registrado): até a data de expiração do domínio;
   * status 6/7/9 (processo de liberação): até o fim do processo;
   * registrado e isento de pagamento: EXEMPT_TTL;
+  * status 0 (disponível, domínio não existe): AVAILABLE_TTL;
   * demais (disponível, indisponível etc.): SHORT_TTL, pois podem mudar a qualquer momento;
   * status 8 (erro): nunca é guardado.
 """
@@ -46,7 +47,9 @@ def _parse_date(value: str | None) -> float | None:
     return None
 
 
-def compute_expiry(result: dict, now: float, short_ttl: float, exempt_ttl: float) -> float | None:
+def compute_expiry(
+    result: dict, now: float, short_ttl: float, exempt_ttl: float, available_ttl: float | None = None
+) -> float | None:
     """Epoch até quando a resposta pode ser servida do cache; None = não guardar."""
     status = result.get("status")
     if status is None or status == 8 or "error" in result:
@@ -57,6 +60,8 @@ def compute_expiry(result: dict, now: float, short_ttl: float, exempt_ttl: float
             return now + exempt_ttl
         ts = _parse_date(exp)
         return ts if ts and ts > now else now + short_ttl
+    if status == 0 and available_ttl is not None:
+        return now + available_ttl
     if status in (6, 7, 9):
         ts = _parse_date(result.get("release_end"))
         return ts if ts and ts > now else now + short_ttl
@@ -64,10 +69,17 @@ def compute_expiry(result: dict, now: float, short_ttl: float, exempt_ttl: float
 
 
 class DomainCache:
-    def __init__(self, path: str, short_ttl: float = 300, exempt_ttl: float = 365 * 86400) -> None:
+    def __init__(
+        self,
+        path: str,
+        short_ttl: float = 300,
+        exempt_ttl: float = 365 * 86400,
+        available_ttl: float | None = 60 * 86400,
+    ) -> None:
         self.path = path
         self.short_ttl = short_ttl
         self.exempt_ttl = exempt_ttl
+        self.available_ttl = available_ttl
         self._lock = threading.Lock()
         d = os.path.dirname(os.path.abspath(path))
         os.makedirs(d, exist_ok=True)
@@ -93,7 +105,7 @@ class DomainCache:
 
     def put(self, fqdn: str, result: dict, now: float | None = None) -> float | None:
         now = time.time() if now is None else now
-        expires = compute_expiry(result, now, self.short_ttl, self.exempt_ttl)
+        expires = compute_expiry(result, now, self.short_ttl, self.exempt_ttl, self.available_ttl)
         if expires is None:
             return None
         with self._lock:

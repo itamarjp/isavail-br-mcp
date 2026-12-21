@@ -22,6 +22,7 @@ from .protocol import DEFAULT_PORT, DEFAULT_SERVER, AvailClient, IsAvailError
 
 MAX_BATCH = int(os.getenv("ISAVAIL_MAX_BATCH", "20"))
 CACHE_TTL = float(os.getenv("ISAVAIL_CACHE_TTL", "300"))
+AVAILABLE_TTL_DAYS = float(os.getenv("ISAVAIL_AVAILABLE_TTL_DAYS", "60"))
 DB_PATH = os.getenv("ISAVAIL_DB", "isavail-cache.sqlite")
 RATE_PER_SEC = float(os.getenv("ISAVAIL_RATE_PER_SEC", "5"))
 
@@ -35,7 +36,7 @@ client = AvailClient(
     cookie_file=os.getenv("ISAVAIL_COOKIE_FILE") or None,
 )
 
-cache = DomainCache(DB_PATH, short_ttl=CACHE_TTL)
+cache = DomainCache(DB_PATH, short_ttl=CACHE_TTL, available_ttl=AVAILABLE_TTL_DAYS * 86400)
 _rate_lock = asyncio.Lock()
 _next_slot = 0.0
 

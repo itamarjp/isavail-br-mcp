@@ -58,7 +58,8 @@ Endpoint MCP: `http://HOST:8000/mcp` · health check: `GET /healthz`
 | `ISAVAIL_LANG` | `PT` | Idioma das mensagens do Registro.br (`PT` ou `EN`) |
 | `ISAVAIL_RATE_PER_SEC` | `5` | Máximo de consultas por segundo ao Registro.br (todas as sessões somadas) |
 | `ISAVAIL_DB` | `isavail-cache.sqlite` (`/data/...` no container) | Arquivo SQLite do cache |
-| `ISAVAIL_CACHE_TTL` | `300` | Segundos de cache para domínios **não** registrados |
+| `ISAVAIL_AVAILABLE_TTL_DAYS` | `60` | Dias de cache para domínio disponível (status 0, não existe) |
+| `ISAVAIL_CACHE_TTL` | `300` | Segundos de cache para os demais status sem data (1, 3, 4, 5) |
 | `ISAVAIL_MAX_BATCH` | `20` | Máximo de domínios por chamada de `check_domains_br` |
 | `ISAVAIL_TIMEOUT` | `3` | Timeout por tentativa UDP (3 tentativas) |
 | `ISAVAIL_COOKIE_FILE` | — | Arquivo para persistir o cookie (opcional; por padrão fica em memória) |
@@ -85,11 +86,13 @@ CREATE TABLE domains (
 | 2 registrado | 00:00 (horário de Brasília) da data de expiração do domínio |
 | 2 registrado, isento de pagamento | 365 dias |
 | 6/7/9 processo de liberação | fim do processo |
-| 0, 1, 3, 4, 5 | `ISAVAIL_CACHE_TTL` |
+| 0 disponível (não existe) | `ISAVAIL_AVAILABLE_TTL_DAYS` (60 dias) |
+| 1, 3, 4, 5 | `ISAVAIL_CACHE_TTL` |
 | 8 erro | não é guardado |
 
 Respostas do cache trazem `cached: true`, `cached_at` e `cache_expires_at`.
-`refresh=true` força nova consulta (útil se um domínio registrado trocou de DNS).
+`refresh=true` força nova consulta (útil se um domínio registrado trocou de DNS
+ou se um domínio que constava como disponível foi registrado nesse meio tempo).
 
 Consultar o histórico:
 
