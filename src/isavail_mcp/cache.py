@@ -40,6 +40,22 @@ CREATE INDEX IF NOT EXISTS domains_expires ON domains(expires_at);
 EXTRA_COLUMNS = {"expiration_date": "TEXT", "nameservers": "TEXT"}
 INDEXES = "CREATE INDEX IF NOT EXISTS domains_expiration_date ON domains(expiration_date);"
 
+QUEUE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS queue (
+    id          INTEGER PRIMARY KEY,
+    batch       TEXT    NOT NULL,             -- id do lote devolvido por enqueue_domains
+    fqdn        TEXT    NOT NULL,
+    state       TEXT    NOT NULL DEFAULT 'pending',  -- pending | done | error
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    enqueued_at REAL    NOT NULL,
+    done_at     REAL,
+    error       TEXT,
+    UNIQUE (batch, fqdn)
+);
+CREATE INDEX IF NOT EXISTS queue_pending ON queue(state, id);
+CREATE INDEX IF NOT EXISTS queue_batch ON queue(batch);
+"""
+
 
 def _parse_date(value: str | None) -> float | None:
     """'2027-03-15' ou '2027-01-30 15:00:00' (horário de Brasília) -> epoch."""
@@ -103,6 +119,7 @@ class DomainCache:
             if name not in cols:
                 self._db.execute(f"ALTER TABLE domains ADD COLUMN {name} {typ}")
         self._db.executescript(INDEXES)
+        self._db.executescript(QUEUE_SCHEMA)
 
     def get(self, fqdn: str, now: float | None = None) -> dict | None:
         now = time.time() if now is None else now
@@ -141,6 +158,80 @@ class DomainCache:
                  exp_date, ns or None),
             )
         return expires
+
+    # ---- fila de consultas -------------------------------------------------
+
+    def enqueue(self, batch: str, fqdns: list[str], now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        with self._lock:
+            cur = self._db.executemany(
+                "INSERT OR IGNORE INTO queue (batch, fqdn, enqueued_at) VALUES (?, ?, ?)",
+                [(batch, f, now) for f in fqdns],
+            )
+            return cur.rowcount
+
+    def pending_count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT count(*) FROM queue WHERE state = 'pending'").fetchone()[0]
+
+    def next_pending(self) -> tuple[int, str, int] | None:
+        with self._lock:
+            return self._db.execute(
+                "SELECT id, fqdn, attempts FROM queue WHERE state = 'pending' ORDER BY id LIMIT 1"
+            ).fetchone()
+
+    def finish(self, item_id: int, error: str | None = None, retry: bool = False, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self._lock:
+            if retry:
+                self._db.execute(
+                    "UPDATE queue SET attempts = attempts + 1, error = ? WHERE id = ?", (error, item_id)
+                )
+            else:
+                self._db.execute(
+                    "UPDATE queue SET state = ?, done_at = ?, error = ?, attempts = attempts + 1 WHERE id = ?",
+                    ("error" if error else "done", now, error, item_id),
+                )
+
+    def batch(self, batch: str) -> dict:
+        """Progresso do lote e o último resultado conhecido de cada domínio já consultado."""
+        with self._lock:
+            counts = dict(
+                self._db.execute("SELECT state, count(*) FROM queue WHERE batch = ? GROUP BY state", (batch,))
+            )
+            first_id = self._db.execute(
+                "SELECT min(id) FROM queue WHERE batch = ? AND state = 'pending'", (batch,)
+            ).fetchone()[0]
+            ahead = (
+                self._db.execute(
+                    "SELECT count(*) FROM queue WHERE state = 'pending' AND id < ?", (first_id,)
+                ).fetchone()[0]
+                if first_id is not None
+                else 0
+            )
+            rows = self._db.execute(
+                """SELECT q.fqdn, q.state, q.error, d.result, d.queried_at
+                   FROM queue q LEFT JOIN domains d ON d.fqdn = q.fqdn
+                   WHERE q.batch = ? AND q.state != 'pending' ORDER BY q.id""",
+                (batch,),
+            ).fetchall()
+        results = []
+        for fqdn, state, error, result, queried_at in rows:
+            if result:
+                r = json.loads(result)
+                r["queried_at"] = datetime.fromtimestamp(queried_at, BRT).isoformat(timespec="seconds")
+            else:
+                r = {"fqdn": fqdn}
+            if state == "error":
+                r["error"] = error
+            results.append(r)
+        return {
+            "pending": counts.get("pending", 0),
+            "done": counts.get("done", 0),
+            "errors": counts.get("error", 0),
+            "queued_ahead": ahead,
+            "results": results,
+        }
 
     def close(self) -> None:
         with self._lock:

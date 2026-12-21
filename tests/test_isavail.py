@@ -28,6 +28,7 @@ class FakeServer:
         self.port = self.sock.getsockname()[1]
         self.queries = []
         self.drop_first = False
+        self.rate_limit_next = 0
         threading.Thread(target=self.loop, daemon=True).start()
 
     def loop(self):
@@ -39,6 +40,11 @@ class FakeServer:
                 self.drop_first = False
                 continue
             ver, cookie, lang, qid, fqdn, *_ = q.split()
+            if cookie == COOKIE and self.rate_limit_next > 0:
+                self.rate_limit_next -= 1
+                out = "% Copyright registro.br\r\nST 8\r\ntaxa máxima de consultas excedida"
+                self.sock.sendto(out.encode("iso-8859-1"), addr)
+                continue
             if cookie != COOKIE:
                 out = f"CK {COOKIE} {qid}"
             else:
@@ -126,7 +132,7 @@ async def test_mcp_tools(server, monkeypatch, tmp_path):
     r = await srv.check_domains_br(["livre.com.br", "registro.br", "livre.com.br"])
     assert r["available"] == ["livre.com.br"] and len(r["results"]) == 2
     tools = {t.name for t in await srv.mcp.list_tools()}
-    assert tools == {"check_domain_br", "check_domains_br"}
+    assert tools == {"check_domain_br", "check_domains_br", "enqueue_domains", "get_batch"}
 
 
 def test_cache_expiry_rules(tmp_path):
@@ -182,3 +188,38 @@ def test_cache_columns_and_migration(tmp_path):
     # domínio deixou de existir: colunas voltam a NULL
     c.put("a.com.br", {"status": 0})
     assert c._db.execute("SELECT expiration_date, nameservers FROM domains WHERE fqdn='a.com.br'").fetchone() == (None, None)
+
+
+async def test_queue_with_rate_limit(server, monkeypatch, tmp_path):
+    import asyncio
+
+    from isavail_mcp import server as srv
+    from isavail_mcp.cache import DomainCache
+
+    monkeypatch.setattr(srv, "client", AvailClient(server="127.0.0.1", port=server.port, timeout=0.5))
+    monkeypatch.setattr(srv, "cache", DomainCache(str(tmp_path / "q.sqlite")))
+    monkeypatch.setattr(srv, "RATE_PER_SEC", 0)
+    monkeypatch.setattr(srv, "BACKOFF_MIN", 0.2)
+    monkeypatch.setattr(srv, "_worker", None)
+    client_ok = srv.client.query("livre.com.br")  # garante cookie antes do rate limit
+    assert client_ok.status == 0
+    server.rate_limit_next = 2  # duas respostas "taxa excedida" antes de voltar ao normal
+
+    r = await srv.enqueue_domains(["livre.com.br", "registro.br", "tickets.com.br", "google.com", "livre.com.br"])
+    assert r["queued"] == 3 and r["invalid"] == ["google.com"]
+    batch = r["batch"]
+    again = await srv.enqueue_domains(["registro.br"], batch=batch)
+    assert again["queued"] == 0  # já está no lote
+
+    for _ in range(100):
+        b = await srv.get_batch(batch, only_available=False)
+        if b["pending"] == 0:
+            break
+        await asyncio.sleep(0.1)
+    assert b["pending"] == 0 and b["done"] == 3 and b["errors"] == 0
+    assert {x["fqdn"] for x in b["results"]} == {"livre.com.br", "registro.br", "tickets.com.br"}
+    avail = await srv.get_batch(batch)
+    assert {x["fqdn"] for x in avail["results"]} == {"livre.com.br", "tickets.com.br"}
+    assert server.rate_limit_next == 0  # o worker passou pelo limite e seguiu
+    assert (await srv.get_batch("nao-existe"))["error"]
+    srv._worker.cancel()
