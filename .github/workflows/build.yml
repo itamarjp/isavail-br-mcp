@@ -18,7 +18,9 @@ jobs:
   test:
     runs-on: [self-hosted, linux, x64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: pytest (em container)
         run: |
           podman run --rm -v "$PWD:/src:Z" -w /src docker.io/library/alpine:edge \
@@ -28,7 +30,9 @@ jobs:
     needs: test
     runs-on: [self-hosted, linux, x64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: build
         run: podman build -t "$IMAGE:${GITHUB_SHA::7}" .
       - name: smoke test
