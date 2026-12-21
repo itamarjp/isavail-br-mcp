@@ -24,7 +24,7 @@ MAX_BATCH = int(os.getenv("ISAVAIL_MAX_BATCH", "20"))
 CACHE_TTL = float(os.getenv("ISAVAIL_CACHE_TTL", "300"))
 AVAILABLE_TTL_DAYS = float(os.getenv("ISAVAIL_AVAILABLE_TTL_DAYS", "60"))
 DB_PATH = os.getenv("ISAVAIL_DB", "isavail-cache.sqlite")
-RATE_PER_SEC = float(os.getenv("ISAVAIL_RATE_PER_SEC", "5"))
+RATE_PER_SEC = float(os.getenv("ISAVAIL_RATE_PER_SEC", "1"))
 
 _DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([^\s.|]{1,63}\.)+br$", re.IGNORECASE)
 

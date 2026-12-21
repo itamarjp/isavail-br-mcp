@@ -56,7 +56,7 @@ Endpoint MCP: `http://HOST:8000/mcp` · health check: `GET /healthz`
 |---|---|---|
 | `PORT` / `HOST` | `8000` / `0.0.0.0` | Onde escutar |
 | `ISAVAIL_LANG` | `PT` | Idioma das mensagens do Registro.br (`PT` ou `EN`) |
-| `ISAVAIL_RATE_PER_SEC` | `5` | Máximo de consultas por segundo ao Registro.br (todas as sessões somadas) |
+| `ISAVAIL_RATE_PER_SEC` | `1` | Máximo de consultas por segundo ao Registro.br (todas as sessões somadas). Acima disso o Registro.br responde "taxa máxima de consultas excedida" em consultas em lote |
 | `ISAVAIL_DB` | `isavail-cache.sqlite` (`/data/...` no container) | Arquivo SQLite do cache |
 | `ISAVAIL_AVAILABLE_TTL_DAYS` | `60` | Dias de cache para domínio disponível (status 0, não existe) |
 | `ISAVAIL_CACHE_TTL` | `300` | Segundos de cache para os demais status sem data (1, 3, 4, 5) |
@@ -131,7 +131,7 @@ claude mcp add --transport http isavail-br https://isavail.seudominio.com.br/mcp
 
 O servidor não tem autenticação: os dados são públicos e as tools só leem.
 Para não abusar do serviço do Registro.br (que limita a taxa por IP de origem),
-ele tem cache, limite de lote e um limitador global de taxa. Se for expor na
+ele tem cache, limite de lote e um limitador global de taxa (1 consulta/s por padrão). Se for expor na
 internet, vale também colocar rate limit por IP na frente (Cloudflare ou
 Traefik middleware).
 
