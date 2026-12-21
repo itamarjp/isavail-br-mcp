@@ -15,7 +15,7 @@ de nome estão disponíveis?".
 | `check_domain_br(domain, suggest=true, refresh=false)` | Consulta um domínio. Aceita também URL (`https://www.x.com.br/`). |
 | `check_domains_br(domains, suggest=false, refresh=false)` | Consulta até 20 domínios e devolve a lista dos disponíveis. |
 | `enqueue_domains(domains, batch=null)` | Enfileira até 1000 domínios por chamada para consulta em segundo plano; devolve o id do lote. |
-| `get_batch(batch, only_available=true, limit=200)` | Progresso do lote (pendentes, feitos, erros, previsão) e os resultados já consultados. |
+| `get_batch(batch, only_available=true, limit=200, offset=0)` | Progresso do lote (pendentes, feitos, erros, previsão) e os resultados já consultados. |
 
 As tools de consulta são somente leitura. A resposta traz `status`, `status_text`, `available`
 e, conforme o caso, `expiration_date`, `nameservers`, `tickets`, datas do

@@ -221,5 +221,25 @@ async def test_queue_with_rate_limit(server, monkeypatch, tmp_path):
     avail = await srv.get_batch(batch)
     assert {x["fqdn"] for x in avail["results"]} == {"livre.com.br", "tickets.com.br"}
     assert server.rate_limit_next == 0  # o worker passou pelo limite e seguiu
+    page = await srv.get_batch(batch, only_available=False, limit=1, offset=1)
+    assert page["matching"] == 3 and page["returned"] == 1 and page["results"][0]["fqdn"] == "registro.br"
     assert (await srv.get_batch("nao-existe"))["error"]
     srv._worker.cancel()
+
+
+def test_batch_large_without_temp_files(tmp_path, monkeypatch):
+    """Lote grande não pode depender de arquivo temporário (rootfs somente leitura no pod)."""
+    import os
+
+    from isavail_mcp.cache import DomainCache
+
+    monkeypatch.setenv("SQLITE_TMPDIR", "/nonexistent-readonly")
+    c = DomainCache(str(tmp_path / "big.sqlite"))
+    assert c._db.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
+    c._db.execute("PRAGMA cache_size=-64")  # força estouro do cache como em produção
+    c.enqueue("B", [f"d{i}.com.br" for i in range(150000)])
+    for i in range(0, 300, 3):
+        c.put(f"d{i}.com.br", {"fqdn": f"d{i}.com.br", "status": 0, "available": True})
+        c._db.execute("UPDATE queue SET state='done' WHERE fqdn=?", (f"d{i}.com.br",))
+    b = c.batch("B", only_available=True, limit=5)
+    assert b["pending"] == 150000 - 100 and b["matching"] == 100 and len(b["results"]) == 5

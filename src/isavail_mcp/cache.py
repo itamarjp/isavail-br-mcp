@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS queue (
     UNIQUE (batch, fqdn)
 );
 CREATE INDEX IF NOT EXISTS queue_pending ON queue(state, id);
-CREATE INDEX IF NOT EXISTS queue_batch ON queue(batch);
+CREATE INDEX IF NOT EXISTS queue_batch_state ON queue(batch, state, id);
+DROP INDEX IF EXISTS queue_batch;
 """
 
 
@@ -113,6 +114,9 @@ class DomainCache:
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA busy_timeout=5000")
+        # O pod roda com readOnlyRootFilesystem: sem /tmp gravável, ordenações grandes
+        # (GROUP BY/ORDER BY) que viram arquivo temporário davam "disk I/O error".
+        self._db.execute("PRAGMA temp_store=MEMORY")
         self._db.executescript(SCHEMA)
         cols = {r[1] for r in self._db.execute("PRAGMA table_info(domains)")}
         for name, typ in EXTRA_COLUMNS.items():
@@ -193,8 +197,10 @@ class DomainCache:
                     ("error" if error else "done", now, error, item_id),
                 )
 
-    def batch(self, batch: str) -> dict:
-        """Progresso do lote e o último resultado conhecido de cada domínio já consultado."""
+    def batch(
+        self, batch: str, only_available: bool = False, limit: int = 200, offset: int = 0
+    ) -> dict:
+        """Progresso do lote e uma página do último resultado conhecido de cada domínio."""
         with self._lock:
             counts = dict(
                 self._db.execute("SELECT state, count(*) FROM queue WHERE batch = ? GROUP BY state", (batch,))
@@ -209,11 +215,17 @@ class DomainCache:
                 if first_id is not None
                 else 0
             )
+            where = "q.batch = ? AND q.state != 'pending'"
+            if only_available:
+                where += " AND d.status IN (0, 1, 6, 7)"
+            matching = self._db.execute(
+                f"SELECT count(*) FROM queue q LEFT JOIN domains d ON d.fqdn = q.fqdn WHERE {where}", (batch,)
+            ).fetchone()[0]
             rows = self._db.execute(
-                """SELECT q.fqdn, q.state, q.error, d.result, d.queried_at
-                   FROM queue q LEFT JOIN domains d ON d.fqdn = q.fqdn
-                   WHERE q.batch = ? AND q.state != 'pending' ORDER BY q.id""",
-                (batch,),
+                f"""SELECT q.fqdn, q.state, q.error, d.result, d.queried_at
+                    FROM queue q LEFT JOIN domains d ON d.fqdn = q.fqdn
+                    WHERE {where} ORDER BY q.id LIMIT ? OFFSET ?""",
+                (batch, limit, offset),
             ).fetchall()
         results = []
         for fqdn, state, error, result, queried_at in rows:
@@ -230,6 +242,8 @@ class DomainCache:
             "done": counts.get("done", 0),
             "errors": counts.get("error", 0),
             "queued_ahead": ahead,
+            "matching": matching,
+            "offset": offset,
             "results": results,
         }
 

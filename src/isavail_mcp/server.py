@@ -232,20 +232,20 @@ async def get_batch(
     batch: Annotated[str, Field(description="Id do lote devolvido por enqueue_domains")],
     only_available: Annotated[bool, Field(description="Listar só os domínios que podem ser registrados")] = True,
     limit: Annotated[int, Field(description="Máximo de resultados devolvidos", ge=1, le=1000)] = 200,
+    offset: Annotated[int, Field(description="Pular os primeiros N resultados (paginação)", ge=0)] = 0,
 ) -> dict[str, Any]:
-    """Progresso de um lote enfileirado e os resultados já consultados."""
+    """Progresso de um lote enfileirado e uma página dos resultados já consultados.
+
+    'matching' é o total de resultados do filtro; avance 'offset' para ver o resto.
+    """
     _ensure_worker()
-    b = await asyncio.to_thread(cache.batch, batch)
+    b = await asyncio.to_thread(cache.batch, batch, only_available, limit, offset)
     if not (b["pending"] or b["done"] or b["errors"]):
         return {"error": f"lote '{batch}' não encontrado"}
-    results = b.pop("results")
-    if only_available:
-        results = [r for r in results if r.get("available")]
     b["eta_minutes"] = (
         round((b["queued_ahead"] + b["pending"]) / RATE_PER_SEC / 60, 1) if b["pending"] and RATE_PER_SEC > 0 else 0
     )
-    b["returned"] = len(results[:limit])
-    b["results"] = results[:limit]
+    b["returned"] = len(b["results"])
     return b
 
 
