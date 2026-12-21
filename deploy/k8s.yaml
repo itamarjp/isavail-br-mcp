@@ -1,0 +1,88 @@
+# Exemplo para o k3s-config. Ajuste o host e o issuer do cert-manager.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: isavail-br-mcp
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: isavail-cache
+  namespace: isavail-br-mcp
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 1Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: isavail-br-mcp
+  namespace: isavail-br-mcp
+spec:
+  replicas: 1   # 1 réplica: SQLite (RWO) e limitador de taxa são por processo
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: isavail-br-mcp }
+  template:
+    metadata:
+      labels: { app: isavail-br-mcp }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: cache
+          persistentVolumeClaim: { claimName: isavail-cache }
+      containers:
+        - name: app
+          image: ghcr.io/itamarjp/isavail-br-mcp:latest
+          ports: [{ containerPort: 8000, name: http }]
+          env:
+            - { name: MCP_ALLOWED_HOSTS, value: "isavail.ispbrasil.com.br" }
+            - { name: ISAVAIL_RATE_PER_SEC, value: "5" }
+          volumeMounts:
+            - { name: cache, mountPath: /data }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 192Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: isavail-br-mcp
+  namespace: isavail-br-mcp
+spec:
+  selector: { app: isavail-br-mcp }
+  ports: [{ port: 80, targetPort: http, name: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: isavail-br-mcp
+  namespace: isavail-br-mcp
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  rules:
+    - host: isavail.ispbrasil.com.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: isavail-br-mcp, port: { number: 80 } }
+  tls:
+    - hosts: [isavail.ispbrasil.com.br]
+      secretName: isavail-br-mcp-tls

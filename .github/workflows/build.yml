@@ -1,0 +1,54 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/isavail-br-mcp
+
+jobs:
+  test:
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: pytest (em container)
+        run: |
+          podman run --rm -v "$PWD:/src:Z" -w /src docker.io/library/alpine:edge \
+            sh -c 'apk add -q --no-cache python3 && python3 -m venv /tmp/v && /tmp/v/bin/pip install -q -e ".[test]" && /tmp/v/bin/pytest -q'
+
+  image:
+    needs: test
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        run: podman build -t "$IMAGE:${GITHUB_SHA::7}" .
+      - name: smoke test
+        run: |
+          podman run -d --name isavail-smoke -p 18000:8000 "$IMAGE:${GITHUB_SHA::7}"
+          for i in $(seq 1 20); do curl -fs http://127.0.0.1:18000/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:18000/healthz
+      - name: cleanup smoke
+        if: always()
+        run: podman rm -f isavail-smoke || true
+      - name: push
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          podman push "$IMAGE:${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            podman tag "$IMAGE:${GITHUB_SHA::7}" "$IMAGE:latest"
+            podman push "$IMAGE:latest"
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            podman tag "$IMAGE:${GITHUB_SHA::7}" "$IMAGE:${GITHUB_REF_NAME}"
+            podman push "$IMAGE:${GITHUB_REF_NAME}"
+          fi
