@@ -11,6 +11,11 @@ permissions:
   contents: read
   packages: write
 
+# Um build por ref de cada vez; pushes novos cancelam os antigos.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/isavail-br-mcp
 
@@ -37,12 +42,16 @@ jobs:
         run: podman build -t "$IMAGE:${GITHUB_SHA::7}" .
       - name: smoke test
         run: |
-          podman run -d --name isavail-smoke -p 18000:8000 "$IMAGE:${GITHUB_SHA::7}"
-          for i in $(seq 1 20); do curl -fs http://127.0.0.1:18000/healthz && break; sleep 1; done
-          curl -fs http://127.0.0.1:18000/healthz
+          name="isavail-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "SMOKE_NAME=$name" >> "$GITHUB_ENV"
+          # porta dinâmica: dois runners no mesmo host não podem disputar a mesma
+          podman run -d --name "$name" -p 127.0.0.1::8000 "$IMAGE:${GITHUB_SHA::7}"
+          port="$(podman port "$name" 8000/tcp | head -1 | sed 's/.*://')"
+          for i in $(seq 1 20); do curl -fs "http://127.0.0.1:$port/healthz" && break; sleep 1; done
+          curl -fs "http://127.0.0.1:$port/healthz"
       - name: cleanup smoke
         if: always()
-        run: podman rm -f isavail-smoke || true
+        run: podman rm -f "${SMOKE_NAME:-isavail-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}}" || true
       - name: push
         if: github.event_name != 'pull_request'
         run: |
